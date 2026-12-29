@@ -44,5 +44,12 @@ jobs:
           mkdir -p "$RUNNER_TEMP/bin"
           GOBIN="$RUNNER_TEMP/bin" go install ./cmd/digest
           test -x "$RUNNER_TEMP/bin/digest"
-          output=$(DIGEST_AUTO_APPROVE=1 "$RUNNER_TEMP/bin/digest" echo installed-ok)
+          cat > "$RUNNER_TEMP/install.policy.yaml" <<'YAML'
+          version: 1
+          rules:
+            - match: "echo"
+              action: allow
+          YAML
+          chmod 0644 "$RUNNER_TEMP/install.policy.yaml"
+          output=$("$RUNNER_TEMP/bin/digest" --policy "$RUNNER_TEMP/install.policy.yaml" echo installed-ok)
           test "$output" = "installed-ok"
