@@ -126,10 +126,12 @@ Command-Guard/
 go install github.com/youwantitdarker28/Command-Guard/cmd/digest@latest
 ```
 
+> **Repository identity note:** This repository now lives under `sathwikio`, but the Go module still declares `github.com/youwantitdarker28/Command-Guard`. Internal imports and the Makefile use that declared path, and it has not been renamed pending a compatibility assessment. The `go install` command above uses the declared module path; GitHub redirects the old repository URL, and the Go module proxy resolves the old path to the latest `main` commit. Do not rename the Go module without checking imports, tags and module compatibility.
+
 ### Build from source
 
 ```bash
-git clone https://github.com/youwantitdarker28/Command-Guard
+git clone https://github.com/sathwikio/Command-Guard.git
 cd Command-Guard
 make build          # produces ./digest
 make install        # installs to /usr/local/bin/digest
