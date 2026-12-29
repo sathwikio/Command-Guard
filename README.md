@@ -126,7 +126,7 @@ Command-Guard/
 go install github.com/youwantitdarker28/Command-Guard/cmd/digest@latest
 ```
 
-> **Repository identity note:** This repository now lives under `sathwikio`, but the Go module still declares `github.com/youwantitdarker28/Command-Guard`. Internal imports and the Makefile use that declared path, and it has not been renamed pending a compatibility assessment. The `go install` command above uses the declared module path; GitHub redirects the old repository URL, and the Go module proxy resolves the old path to the latest `main` commit. However, `cmd/digest/main.go` was deleted from `main` in commit `9928980`, so neither `go install .../cmd/digest@latest` nor `make build` currently produces the `digest` binary until the entry point is restored. Do not rename the Go module without checking imports, tags and module compatibility.
+> **Repository identity note:** This repository now lives under `sathwikio`, but the Go module still declares `github.com/youwantitdarker28/Command-Guard`. Internal imports and the Makefile use that declared path, and it has not been renamed pending a compatibility assessment. The `go install` command above uses the declared module path; GitHub redirects the old repository URL, and the Go module proxy resolves the old path to the latest `main` commit. Do not rename the Go module without checking imports, tags and module compatibility.
 
 ### Build from source
 
