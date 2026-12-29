@@ -98,9 +98,14 @@ Command-Guard/
 ├── internal/
 │   ├── analyzer/
 │   │   ├── analyzer.go      # Risk classification and package detection
-│   │   └── analyzer_test.go # Full test suite (31 cases, race-safe)
+│   │   └── analyzer_test.go # Unit test suite (race-safe)
+│   ├── policy/
+│   │   ├── policy.go        # Strict policy parsing, trust validation, evaluation
+│   │   ├── audit.go         # Redacted audit records and safe file access
+│   │   └── audit_*.go       # Platform-specific ownership/link protections
 │   ├── ui/
 │   │   ├── ui.go            # Bubble Tea model and Lip Gloss card renderer
+│   │   ├── reason.go        # Required approval reason prompt
 │   │   └── stderr.go        # Stderr accessor
 │   └── exec/
 │       └── exec.go          # Streaming command execution, exit-code propagation
@@ -143,8 +148,15 @@ make install PREFIX=~/.local
 ## Usage
 
 ```
-digest <command> [args...]
+digest [--policy <path> | --no-policy] [--] <command> [args...]
 ```
+
+Policy options must appear before the command:
+
+- `--policy <path>` explicitly trusts and loads exactly that policy file.
+- `--no-policy` disables policy loading for this invocation.
+- `--` ends option parsing so a command beginning with `-` can be passed.
+- Without `--policy`, only `~/.digest/policy.yaml` is considered. Repository-local `./digest.policy.yaml` is never loaded implicitly.
 
 ### Examples
 
@@ -227,13 +239,21 @@ make smoke-test  # build + run end-to-end smoke tests
 make clean       # remove compiled binary
 ```
 
-### CI escape hatch
+### Non-interactive execution
 
-```bash
-DIGEST_AUTO_APPROVE=1 digest echo success
-```
+`DIGEST_AUTO_APPROVE` is no longer supported and is ignored with a warning.
 
-Setting `DIGEST_AUTO_APPROVE=1` bypasses the interactive TUI entirely, making Digest scriptable in pipelines and smoke tests.
+Approval is interactive only when both stdin and stderr are terminals. In a non-interactive session:
+
+- `allow` policy rules execute normally.
+- `block` policy rules deny execution.
+- `warn` and `require_approval` rules deny execution and exit 1 without prompting.
+
+For scripted or CI workflows, create a narrowly scoped policy file with explicit `allow` rules and pass it with `--policy`. There is no blanket approval bypass.
+
+### Interactive approval
+
+The approval UI selects **Abort** by default. Select **Approve** explicitly before confirming. When a matched rule sets `reason_required: true`, a non-empty reason must be entered after approval; empty input or EOF aborts without executing the command.
 
 ---
 
@@ -243,13 +263,26 @@ MIT — see [LICENSE](LICENSE).
 
 ## Governance policies
 
-Digest supports a local governance policy layer using YAML files.
+Digest supports a strict, dependency-free YAML-subset policy layer. Policy is a review control, not a security boundary.
 
-Policy lookup order:
-1. `./digest.policy.yaml`
-2. `~/.digest/policy.yaml`
+### Policy trust and precedence
 
-The first file found is loaded. If no policy file exists, Digest keeps the existing default behavior (approval UI for commands).
+Policy selection is deterministic and never merges multiple files:
+
+1. `--policy <path>` loads exactly that explicitly trusted file.
+2. `--no-policy` disables policy loading.
+3. Otherwise `~/.digest/policy.yaml` is loaded if it exists.
+4. `./digest.policy.yaml` is never loaded implicitly.
+
+There is no fallback from a failed explicit or home policy to the approval UI. Missing explicit files, unreadable files, malformed policies, duplicate keys or duplicate rule attributes, unknown keys, invalid booleans, unsupported versions/modes, invalid categories/actions, or rules defining both `match` and `category` fail closed with exit 1 and no command execution.
+
+Trusted policy files must be regular files, owned by the current user where supported, and not group- or world-writable. On Unix, ownership and permission checks are enforced; on platforms without POSIX ownership semantics those checks are limited to regular-file and permission validation supported by the OS.
+
+Symbolic-link behavior is intentional and differs by source:
+
+- An explicit `--policy <path>` follows symbolic links and validates the resolved target (regular file, current-user owned where supported, not group/world-writable). This supports dotfile-managed policy files explicitly trusted by the operator.
+- The default `~/.digest/policy.yaml` path and its `~/.digest` directory must not be symbolic links. Unsafe default paths fail closed with an actionable error telling the user to pass `--policy` explicitly or fix the path.
+- The default `~/.digest` directory must be owned by the current user where supported and not group- or world-writable.
 
 Example:
 
@@ -274,31 +307,75 @@ rules:
 audit:
   enabled: true
   path: ~/.digest/audit.log
+  include_command: false
 ```
 
-### Actions
+`reason_required: true` is only valid for `warn` and `require_approval`. Rules are evaluated top-to-bottom and the first matching rule wins. Each rule must define exactly one selector: `match` (substring of the command string) or `category` (`read_only`, `package_install`, `destructive`, `privilege_escalation`, `git_history_rewrite`, `network`, `unknown`).
 
-- `allow`: execute immediately (skip TUI)
-- `warn`: show approval UI
-- `require_approval`: show approval UI
-- `block`: deny execution and exit non-zero
+### Policy decision matrix
 
-Rules are evaluated top-to-bottom and the first matching rule wins.
+Risk level is advisory and recorded in the audit record; it does not override the policy action.
 
-Rule matching supports:
-- `match`: substring match against the full command string
-- `category`: match against digest command categories (`read_only`, `package_install`, `destructive`, `privilege_escalation`, `git_history_rewrite`, `network`, `unknown`)
+| Risk | Policy result | Interactive | Non-interactive | Required reason | Audit authorization decision | Exit |
+|---|---|---|---|---|---|---|
+| LOW / MEDIUM / HIGH | No policy or no matching rule (default `warn`) | Approval UI | Deny, no execution | No | `approved` or `aborted` | Child code or 1 |
+| LOW / MEDIUM / HIGH | `allow` | Execute | Execute | Invalid config | `auto_allowed` | Child code |
+| LOW / MEDIUM / HIGH | `warn` | Approval UI | Deny, no execution | Optional; prompt if enabled | `approved` or `aborted` | Child code or 1 |
+| LOW / MEDIUM / HIGH | `require_approval` | Approval UI | Deny, no execution | Optional; prompt if enabled | `approved` or `aborted` | Child code or 1 |
+| LOW / MEDIUM / HIGH | `block` | Deny, no execution | Deny, no execution | Invalid config | `blocked` | 1 |
+| Any | Invalid policy, missing explicit policy, unreadable/unsafe policy | Fail closed | Fail closed | N/A | No policy audit available | 1 |
+| Any | Audit enabled and write fails for `allow`/`approved` | Fail closed, no execution | Fail closed, no execution | N/A | No record written | 1 |
+| Any | Audit enabled and write fails for `block`/`aborted` | Denial/abort preserved with warning | Denial/abort preserved with warning | N/A | No record written | 1 |
 
 ### Audit log
 
 When `audit.enabled: true`, Digest appends JSONL records to the configured path.
 
-Each entry includes:
+By default records exclude raw command arguments:
+
 - `timestamp`
-- `command`
+- `invocation_id`: unique per invocation; shared by its authorization and execution records
+- `record_type`: `authorization` or `execution`
+- `command_base`
+- `argument_count`
 - `risk`
 - `category`
 - `policy_action`
 - `decision`
+- `reason` (when supplied)
+- `exit_code` (on execution records)
+- `command` only when `audit.include_command: true` is explicitly configured
 
-Audit writes are best-effort: if logging fails, Digest prints a warning to stderr and continues command flow.
+Authorization records are written before execution. Execution records are written after the child exits and include the propagated exit code. Concurrent invocations append distinguishable JSONL records identified by `invocation_id`. When audit is enabled, a failed authorization write prevents execution and exits 1; a failed execution-result write prints a warning but preserves the child exit code. Diagnostics and policy-block messages do not echo raw arguments.
+
+**Approval reasons may contain sensitive information.** Reasons are stored in audit records and written to disk; do not enter credentials, tokens, or other secrets as an approval reason. The interactive approval UI intentionally displays the full command to the approving human, so avoid running it in an untrusted terminal.
+
+Audit storage hardening:
+
+- New audit directories are created with `0700`; new files are created with `0600`.
+- Pre-existing directories are never chmodded automatically. Existing audit directories must be owned by the current user where supported, must not be symbolic links, and must not be group- or world-writable; their existing permissions are left unchanged. Unsuitable directories are rejected with an actionable error (for example, suggesting `chmod 700 <dir>`).
+- Existing user-owned audit files are tightened to `0600`.
+- Audit files must be regular files owned by the current user where supported, with no multiple hard links.
+- Symbolic-link audit files or audit directories are rejected and never followed.
+- On Unix, `O_NOFOLLOW`, ownership checks, and hard-link checks are enforced. On platforms without these primitives, Digest still rejects symlinks/non-regular files via `Lstat` and relies on OS-supported permission semantics; race windows are not fully eliminated.
+- Parent-directory trust and filesystem races remain residual risks; use a private user-owned audit directory (the default `~/.digest/`).
+
+### Migration from earlier versions
+
+- Move `./digest.policy.yaml` workflows to `--policy ./digest.policy.yaml` or `~/.digest/policy.yaml`; repository-local policy is no longer implicit.
+- Replace `DIGEST_AUTO_APPROVE=1` with a narrowly scoped explicit policy using `allow` rules and `--policy`; non-interactive approval-required commands now abort.
+- Fix policies that omit `version: 1`, contain duplicate/unknown keys, or use `reason_required: true` on `allow`/`block`; invalid policies now fail closed.
+- Update audit consumers for `invocation_id`, new record types, and default redacted fields; opt into `audit.include_command: true` only when full commands are acceptable.
+- Ensure the audit path is a regular file in a user-owned directory that is not group- or world-writable. If an existing audit directory is group- or world-writable (for example `0777`), run `chmod 700 <dir>`; Digest never changes existing directory permissions automatically. Symlinked or shared audit paths are rejected, and audit write failures block execution for allowed/approved commands.
+- Provide a non-empty reason when a rule requires one; interactive approval now defaults to Abort. Reasons are stored in audit records, so do not put secrets in them.
+
+### Residual risks and platform limitations
+
+- Command-Guard is a pedagogical guardrail, not a sandbox, firewall, or security boundary. Approved commands run with the invoking user's privileges and environment and can do anything that user can do.
+- Policy matching is substring/category-based and can be bypassed by wrappers, aliases, interpreters, or alternate command forms.
+- Audit metadata such as command base, argument count, timing, and user-entered reasons may still be sensitive.
+- Filesystem races on configured parent directories are reduced but not eliminated; use a private directory under the user's home.
+- On non-Unix platforms, `O_NOFOLLOW`, POSIX ownership, and hard-link checks are unavailable; symlink and regular-file checks rely on `Lstat` and platform file modes.
+- The policy parser supports a strict YAML subset, not full YAML.
+- Interactive approval relies on a trustworthy terminal and human operator; the UI now defaults to Abort, but a compromised terminal remains a risk.
+- Audit writes are required for executable decisions when enabled; storage unavailability causes fail-closed behavior by design.

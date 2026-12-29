@@ -1,6 +1,6 @@
 # ── Compiled binary ───────────────────────────────────────────────────────────
-digest
-digest.exe
+/digest
+/digest.exe
 
 # ── Go build artefacts ────────────────────────────────────────────────────────
 *.exe

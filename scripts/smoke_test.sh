@@ -14,6 +14,26 @@ DIGEST_BIN="${DIGEST_BIN:-./digest}"
 PASS=0
 FAIL=0
 
+SMOKE_TMP="$(mktemp -d "${TMPDIR:-/tmp}/digest-smoke.XXXXXX")"
+trap 'rm -rf "$SMOKE_TMP"' EXIT
+SMOKE_POLICY="$SMOKE_TMP/smoke.policy.yaml"
+
+cat > "$SMOKE_POLICY" <<'YAML'
+version: 1
+rules:
+  - match: "echo"
+    action: allow
+  - match: "printf"
+    action: allow
+  - match: "bash"
+    action: allow
+YAML
+chmod 0644 "$SMOKE_POLICY"
+
+run_allowed() {
+  "$DIGEST_BIN" --policy "$SMOKE_POLICY" "$@"
+}
+
 # ── Helpers ───────────────────────────────────────────────────────────────────
 
 green()  { printf '\033[32m%s\033[0m\n' "$*"; }
@@ -76,10 +96,10 @@ else
   fail "usage message missing 'Usage:'" "got: $usage_output"
 fi
 
-# ── Test 2: DIGEST_AUTO_APPROVE=1 executes and streams stdout ────────────────
+# ── Test 2: explicit allow policy executes and streams stdout ────────────────
 
-header "Test 2 — auto-approve: echo success"
-output=$(DIGEST_AUTO_APPROVE=1 "$DIGEST_BIN" echo success 2>/dev/null)
+header "Test 2 — explicit allow policy: echo success"
+output=$(run_allowed echo success 2>/dev/null)
 if [[ "$output" == "success" ]]; then
   pass "stdout contains 'success'"
 else
@@ -90,15 +110,15 @@ fi
 
 header "Test 3 — exit code propagation"
 assert_exit 42 "child exit 42 propagated" -- \
-  bash -c "DIGEST_AUTO_APPROVE=1 $DIGEST_BIN bash -c 'exit 42'"
+  run_allowed bash -c 'exit 42'
 
 assert_exit 0 "child exit 0 propagated" -- \
-  bash -c "DIGEST_AUTO_APPROVE=1 $DIGEST_BIN bash -c 'exit 0'"
+  run_allowed bash -c 'exit 0'
 
 # ── Test 4: multi-arg command passes all args correctly ──────────────────────
 
 header "Test 4 — argument forwarding"
-output=$(DIGEST_AUTO_APPROVE=1 "$DIGEST_BIN" printf '%s %s %s' hello world foo 2>/dev/null)
+output=$(run_allowed printf '%s %s %s' hello world foo 2>/dev/null)
 if [[ "$output" == "hello world foo" ]]; then
   pass "all arguments forwarded correctly"
 else
@@ -117,8 +137,8 @@ fi
 # ── Test 6: stderr is used for TUI / status messages, stdout for output ───────
 
 header "Test 6 — stdout / stderr separation"
-stdout_out=$(DIGEST_AUTO_APPROVE=1 "$DIGEST_BIN" echo clean 2>/dev/null)
-stderr_out=$(DIGEST_AUTO_APPROVE=1 "$DIGEST_BIN" echo clean 2>&1 >/dev/null)
+stdout_out=$(run_allowed echo clean 2>/dev/null)
+stderr_out=$(run_allowed echo clean 2>&1 >/dev/null)
 
 if [[ "$stdout_out" == "clean" ]]; then
   pass "stdout carries only command output"
@@ -130,6 +150,35 @@ if echo "$stderr_out" | grep -qi "executing"; then
   pass "stderr carries digest status messages"
 else
   fail "digest status messages not found on stderr" "got: '$stderr_out'"
+fi
+
+# ── Test 7: inherited auto-approve bypass is ignored ─────────────────────────
+
+header "Test 7 — inherited bypass ignored"
+assert_exit 1 "DIGEST_AUTO_APPROVE does not approve without policy" -- \
+  env DIGEST_AUTO_APPROVE=1 "$DIGEST_BIN" --no-policy echo bypass
+
+bypass_output=$(DIGEST_AUTO_APPROVE=1 "$DIGEST_BIN" --no-policy echo bypass 2>/dev/null || true)
+if [[ -z "$bypass_output" ]]; then
+  pass "bypass attempt produced no command output"
+else
+  fail "bypass attempt executed command" "got: '$bypass_output'"
+fi
+
+# ── Test 8: repository-local policy is not loaded implicitly ─────────────────
+
+header "Test 8 — CWD policy ignored"
+cat > "$SMOKE_TMP/digest.policy.yaml" <<'YAML'
+version: 1
+rules:
+  - match: "echo"
+    action: allow
+YAML
+cwd_output=$(cd "$SMOKE_TMP" && "$DIGEST_BIN" echo cwd-bypass 2>/dev/null || true)
+if [[ -z "$cwd_output" ]]; then
+  pass "repository-local policy ignored"
+else
+  fail "repository-local policy executed command" "got: '$cwd_output'"
 fi
 
 # ── Summary ───────────────────────────────────────────────────────────────────

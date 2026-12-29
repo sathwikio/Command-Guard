@@ -1,22 +1,24 @@
 // Package ui implements the Bubble Tea TUI presented to the user before a
 // command is executed. It renders a Lip Gloss styled card with the full risk
-// assessment and waits for an Approve or Abort decision.
-//
-// Setting the environment variable DIGEST_AUTO_APPROVE=1 bypasses the
-// interactive prompt and immediately returns approved=true. This is intended
-// for use in CI pipelines and smoke tests only.
+// assessment and waits for an explicit Approve or Abort decision.
 package ui
 
 import (
+	"errors"
 	"os"
 	"strings"
 
 	"github.com/charmbracelet/bubbles/key"
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/lipgloss"
+	"golang.org/x/term"
 
 	"github.com/youwantitdarker28/Command-Guard/internal/analyzer"
 )
+
+// ErrNonInteractive is returned when approval is required but stdin or stderr
+// is not attached to an interactive terminal.
+var ErrNonInteractive = errors.New("approval requires an interactive terminal")
 
 // ── Layout constants ──────────────────────────────────────────────────────────
 
@@ -71,7 +73,7 @@ type model struct {
 }
 
 func newModel(r analyzer.Result) model {
-	return model{result: r, selected: choiceApprove, width: defaultWidth}
+	return model{result: r, selected: choiceAbort, width: defaultWidth}
 }
 
 // clamp returns v clamped to [lo, hi].
@@ -123,19 +125,19 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 // ── Palette ───────────────────────────────────────────────────────────────────
 
 var (
-	clrHigh     = lipgloss.Color("#FF3B3B")
-	clrMedium   = lipgloss.Color("#FFB347")
-	clrLow      = lipgloss.Color("#3BE08B")
-	clrApprove  = lipgloss.Color("#22CC66")
-	clrAbort    = lipgloss.Color("#FF3B55")
-	clrMuted    = lipgloss.Color("#6E6E8E")
-	clrSubtle   = lipgloss.Color("#AAAAC0")
-	clrAccent   = lipgloss.Color("#7C6AFF")
-	clrPkg      = lipgloss.Color("#5DD8FF")
-	clrCaution  = lipgloss.Color("#FFB347")
-	clrBg       = lipgloss.Color("#0F0F1A")
-	clrBorder   = lipgloss.Color("#252538")
-	clrTitle    = lipgloss.Color("#EEEEFF")
+	clrHigh    = lipgloss.Color("#FF3B3B")
+	clrMedium  = lipgloss.Color("#FFB347")
+	clrLow     = lipgloss.Color("#3BE08B")
+	clrApprove = lipgloss.Color("#22CC66")
+	clrAbort   = lipgloss.Color("#FF3B55")
+	clrMuted   = lipgloss.Color("#6E6E8E")
+	clrSubtle  = lipgloss.Color("#AAAAC0")
+	clrAccent  = lipgloss.Color("#7C6AFF")
+	clrPkg     = lipgloss.Color("#5DD8FF")
+	clrCaution = lipgloss.Color("#FFB347")
+	clrBg      = lipgloss.Color("#0F0F1A")
+	clrBorder  = lipgloss.Color("#252538")
+	clrTitle   = lipgloss.Color("#EEEEFF")
 
 	titleStyle   = lipgloss.NewStyle().Bold(true).Foreground(clrTitle)
 	labelStyle   = lipgloss.NewStyle().Bold(true).Foreground(clrMuted).MarginTop(1)
@@ -285,18 +287,15 @@ func (m model) View() string {
 // All TUI output is written to stderr so that stdout remains clean for the
 // executed command's output after approval.
 //
-// Returns (true, nil) on approval, (false, nil) on abort/quit, or (false, err)
-// if the TUI itself encounters a fatal error.
-//
-// If the environment variable DIGEST_AUTO_APPROVE=1 is set, Run skips the TUI
-// entirely and returns (true, nil). This is intended for CI and smoke tests.
+// Returns (true, nil) on approval, (false, nil) on abort/quit, ErrNonInteractive
+// when stdin or stderr is not a terminal, or another error if the TUI fails.
 func Run(r analyzer.Result) (bool, error) {
-	if os.Getenv("DIGEST_AUTO_APPROVE") == "1" {
-		return true, nil
+	if !term.IsTerminal(int(os.Stdin.Fd())) || !term.IsTerminal(int(stderr().Fd())) {
+		return false, ErrNonInteractive
 	}
 
 	m := newModel(r)
-	p := tea.NewProgram(m, tea.WithOutput(stderr()))
+	p := tea.NewProgram(m, tea.WithInput(os.Stdin), tea.WithOutput(stderr()))
 	final, err := p.Run()
 	if err != nil {
 		return false, err

@@ -1,6 +1,6 @@
 # Command-Guard
 
-A production-ready Go CLI tool (`digest`) — a TUI-based review layer for shell commands using Bubble Tea + Lip Gloss.
+A Go CLI tool (`digest`) — a TUI-based review layer for shell commands using Bubble Tea + Lip Gloss. It is a pedagogical guardrail, not a sandbox, firewall, or security boundary.
 
 ## Module
 
@@ -16,14 +16,19 @@ github.com/youwantitdarker28/Command-Guard
 ├── internal/
 │   ├── analyzer/
 │   │   ├── analyzer.go        ← Risk classification + dangerous pattern scan + package detection
-│   │   └── analyzer_test.go   ← 31-case parallel test suite (race-safe)
+│   │   └── analyzer_test.go   ← Parallel unit tests (race-safe)
+│   ├── policy/
+│   │   ├── policy.go          ← Strict policy parsing, trust validation, evaluation
+│   │   ├── audit.go           ← Redacted audit records, safe file access
+│   │   └── audit_*.go         ← Platform-specific ownership/link protections
 │   ├── ui/
-│   │   ├── ui.go              ← Bubble Tea model, WindowSizeMsg, dynamic card width, DIGEST_AUTO_APPROVE
+│   │   ├── ui.go              ← Bubble Tea model, WindowSizeMsg, dynamic card width, Abort default
+│   │   ├── reason.go          ← Required approval reason prompt
 │   │   └── stderr.go          ← Stderr accessor
 │   └── exec/
 │       └── exec.go            ← Streaming os/exec wrapper, returns (int, error)
 ├── scripts/
-│   └── smoke_test.sh          ← 10-assertion end-to-end smoke test
+│   └── smoke_test.sh          ← End-to-end smoke test using explicit allow policy
 ├── legacy-web/                ← Archived Node/TypeScript workspace (not active)
 │   ├── artifacts/             ← Former api-server + mockup-sandbox artifacts
 │   ├── lib/                   ← Former shared TS libraries
@@ -41,7 +46,8 @@ github.com/youwantitdarker28/Command-Guard
 ## Key Design Decisions
 
 - **exec.Run returns `(int, error)`** — no `os.Exit` inside library code; exit code is propagated by `main`.
-- **DIGEST_AUTO_APPROVE=1** — env-var escape hatch that bypasses the TUI for CI and smoke tests.
+- **No approval bypass** — `DIGEST_AUTO_APPROVE` is ignored; non-interactive approval-required commands abort.
+- **Explicit policy trust** — `--policy <path>` or `~/.digest/policy.yaml`; repository-local policy is never implicit.
 - **Dynamic card width** — `tea.WindowSizeMsg` drives `clamp(termWidth − 12, 36, 80)` content width.
 - **Case-insensitive pattern scan** — full command is lowercased before matching `dangerousPatterns`.
 - **Output suppression detection** — `>/dev/null`, `2>/dev/null`, `&>/dev/null` flagged as HIGH risk.
@@ -64,5 +70,15 @@ github.com/youwantitdarker28/Command-Guard
 make build
 ./digest rm -rf ./tmp
 ./digest npm install express
-DIGEST_AUTO_APPROVE=1 ./digest echo success   # CI / non-interactive
+
+cat > /tmp/digest-allow.yaml <<'YAML'
+version: 1
+rules:
+  - match: "echo"
+    action: allow
+YAML
+chmod 0644 /tmp/digest-allow.yaml
+./digest --policy /tmp/digest-allow.yaml echo success
 ```
+
+Non-interactive commands requiring approval are denied; use a narrowly scoped explicit policy with `--policy` for scripted workflows. Audit records omit raw arguments by default, include a per-invocation `invocation_id`, and use `0600` files. New audit directories are created `0700`; existing directories are never chmodded automatically and must be owned by the current user and not group- or world-writable, otherwise Digest rejects them with an actionable error. Approval reasons are stored in audit records and may contain sensitive information.
